@@ -8,7 +8,7 @@ alive_progress
 pathlib
 rasterio
 numpy
-git+https://github.com/quantifyearth/aoh-calculator.git@v2.1.1
+git+https://github.com/quantifyearth/aoh-calculator.git@v2.1.2
 tqdm
 psycopg2
 postgis
@@ -16,3 +16,4 @@ git+https://github.com/quantifyearth/seasonality
 duckdb
 psutil
 git+https://github.com/quantifyearth/pyshark
+pytest

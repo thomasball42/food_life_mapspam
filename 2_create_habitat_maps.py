@@ -231,9 +231,9 @@ def main(data_dirs_path=data_dirs_path):
                             exclude_str=None
                             )
         
-        for scenario_name, scenario_data in scenario_info.items():
-            
-            scenario_dir = os.path.join(hab_maps_dir, scenario_name)   
+        for scenario_name, scenario_data in scenario_info["land_scenarios"].items():
+
+            scenario_dir = os.path.join(hab_maps_dir, scenario_name)
             scenario_codes_to_replace = scenario_data["kwargs"]["scenario_codes_to_replace"]
             scenario_code_to_become = scenario_data["kwargs"]["scenario_code_to_become"]
             

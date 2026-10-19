@@ -1,32 +1,71 @@
-{   
-    "permissive_NR" : 
-        {   
-            "kwargs" : {
-                        "scenario_codes_to_replace" : [ 200, 300, 400,
-                                                        1401, 1402, 1404],
-                        "scenario_code_to_become" : "pnv"
-                        }
+{
+    "separator" : "__",
+    "plantation_native_codes" : ["14", "14.3"],
+    "artificial_parent_code" : "14",
+
+    "land_scenarios" : {
+        "permissive_NR" :
+            {
+                "kwargs" : {
+                            "scenario_codes_to_replace" : [ 200, 300, 400,
+                                                            1401, 1402, 1404],
+                            "scenario_code_to_become" : "pnv"
+                            }
+            },
+        "permissive_PL" :
+            {
+                "kwargs" : {
+                            "scenario_codes_to_replace" : [ 200, 300, 400,
+                                                            1401, 1402, 1404],
+                            "scenario_code_to_become" : 1403
+                            }
+            },
+        "restrictive_NR" :
+            {
+                "kwargs" : {
+                            "scenario_codes_to_replace" : [1402],
+                            "scenario_code_to_become" : "pnv"
+                            }
+            },
+        "restrictive_PL" :
+            {
+                "kwargs" : {
+                            "scenario_codes_to_replace" : [1402],
+                            "scenario_code_to_become" : 1403
+                            }
+            }
+    },
+
+    "plantation_baseline_scenarios" : ["current"],
+    "plantation_unsplit_scenarios" : ["pnv"],
+
+    "plantation_scenarios" : {
+        "no_plantation" : {
+            "mode" : "none"
         },
-    "permissive_PL" : 
-        {   
-            "kwargs" : {
-                        "scenario_codes_to_replace" : [ 200, 300, 400,
-                                                        1401, 1402, 1404],
-                        "scenario_code_to_become" : 1403
-                        }
+        "subset_plantation" : {
+            "mode" : "subset",
+            "species_csv" : {
+                "path" : "plantation_analysis_data/iucn_habitat_info_divert.csv",
+                "id_column" : "url",
+                "id_type" : "iucn_url",
+                "season_column" : "season",
+                "name_column" : "scientific_name",
+                "flag_columns" : ["timber_plantation_flag", "divert_plantfor", "GAPS_flag"],
+                "yes_values" : ["yes", "y", "1", "1.0", "true"]
+            }
         },
-    "restrictive_NR" : 
-        {   
-            "kwargs" : {
-                        "scenario_codes_to_replace" : [1402],
-                        "scenario_code_to_become" : "pnv"
-                        }
-        },
-    "restrictive_PL" : 
-        {   
-            "kwargs" : {
-                        "scenario_codes_to_replace" : [1402],
-                        "scenario_code_to_become" : 1403
-                        }
+        "all_plantation" : {
+            "mode" : "union",
+            "species_csv" : {
+                "path" : "plantation_analysis_data/iucn_habitat_info_divert.csv",
+                "id_column" : "url",
+                "id_type" : "iucn_url",
+                "season_column" : "season",
+                "name_column" : "scientific_name",
+                "flag_columns" : ["timber_plantation_flag", "divert_plantfor", "GAPS_flag"],
+                "yes_values" : ["yes", "y", "1", "1.0", "true"]
+            }
         }
+    }
 }

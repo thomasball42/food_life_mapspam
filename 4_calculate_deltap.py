@@ -13,12 +13,9 @@ years = [
             # "2020"
             ]
 
-multithread = 16
-venv_path = "/maps/tsb42/plantation_life/venv"
+multithread = 32
+venv_path = "/maps/tsb42/plantation_life/.venv"
 CURVE = "0.25"
-
-SCENARIOS = [
-            ]
 
 TAXA = ["AMPHIBIA", "AVES", "MAMMALIA", "REPTILIA"]
 
@@ -29,9 +26,9 @@ def main():
     with open("scenarios.json", 'r') as f:
         scenario_info = json.load(f)
 
-    for scenario_name, scenario_info in scenario_info.items():
-        SCENARIOS.append(scenario_name)
-        
+    SCENARIOS = list(scenario_info["land_scenarios"].keys())
+
+
     for year in years:
         year_path = os.path.join(data_dirs_path, str(year))
         

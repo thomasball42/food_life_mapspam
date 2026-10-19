@@ -11,11 +11,7 @@ years = [
             ]
 
 multithread = 24
-venv_path = "/maps/tsb42/plantation_life/venv"
-
-SCENARIOS = [
-            # "current", "pnv"
-            ]
+venv_path = "/maps/tsb42/plantation_life/.venv"
 
 data_dirs_path = "data/data_dirs"
 
@@ -32,8 +28,13 @@ def main():
     with open("scenarios.json", 'r') as f:
         scenario_info = json.load(f)
 
-    for scenario_name, scenario_info in scenario_info.items():
-        SCENARIOS.append(scenario_name)
+    # "current"/"pnv" are baselines used as the hardlink source and delta-P reference
+    # by the plantation-scenario drivers, so they must always be (re)generated here too.
+    SCENARIOS = (
+        scenario_info["plantation_baseline_scenarios"]
+        + scenario_info["plantation_unsplit_scenarios"]
+        + list(scenario_info["land_scenarios"].keys())
+    )
 
     for year in years:
         year_path = os.path.join(data_dirs_path, str(year))
@@ -74,13 +75,13 @@ def main():
             
         if not os.path.isfile(os.path.join(year_path, "predictors", "species_richness.tif")):
             print("Calculating species richness...")
-            command = f"""aoh-species-richness --aohs_folder {os.path.join(year_path, "aohs", "current")} \
+            command = f"""aoh-species-richness -j {multithread} --aohs_folder {os.path.join(year_path, "aohs", "current")} \
                         --output {os.path.join(year_path, "predictors", "species_richness.tif")}"""
             subprocess.run(command, shell = True)
         
         if not os.path.isfile(os.path.join(year_path, "predictors", "endemism.tif")):
             print("Calculating endemism...")
-            command = f"""aoh-endemism --aohs_folder {os.path.join(year_path, "aohs", "current")} \
+            command = f"""aoh-endemism -j {multithread} --aohs_folder {os.path.join(year_path, "aohs", "current")} \
                         --species_richness {os.path.join(year_path, "predictors", "species_richness.tif")}\
                         --output {os.path.join(year_path, "predictors", "endemism.tif")}"""
             subprocess.run(command, shell = True)
