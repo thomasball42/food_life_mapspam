@@ -67,5 +67,44 @@
                 "yes_values" : ["yes", "y", "1", "1.0", "true"]
             }
         }
+    },
+
+    "database_isolation" : {
+        "iucn_only" : {
+            "mode" : "subset",
+            "species_csv" : {
+                "path" : "plantation_analysis_data/iucn_habitat_info_divert.csv",
+                "id_column" : "url",
+                "id_type" : "iucn_url",
+                "season_column" : "season",
+                "name_column" : "scientific_name",
+                "flag_columns" : ["timber_plantation_flag"],
+                "yes_values" : ["yes", "y", "1", "1.0", "true"]
+            }
+        },
+        "divert_only" : {
+            "mode" : "subset",
+            "species_csv" : {
+                "path" : "plantation_analysis_data/iucn_habitat_info_divert.csv",
+                "id_column" : "url",
+                "id_type" : "iucn_url",
+                "season_column" : "season",
+                "name_column" : "scientific_name",
+                "flag_columns" : ["divert_plantfor"],
+                "yes_values" : ["yes", "y", "1", "1.0", "true"]
+            }
+        },
+        "gaps_only" : {
+            "mode" : "subset",
+            "species_csv" : {
+                "path" : "plantation_analysis_data/iucn_habitat_info_divert.csv",
+                "id_column" : "url",
+                "id_type" : "iucn_url",
+                "season_column" : "season",
+                "name_column" : "scientific_name",
+                "flag_columns" : ["GAPS_flag"],
+                "yes_values" : ["yes", "y", "1", "1.0", "true"]
+            }
+        }
     }
 }

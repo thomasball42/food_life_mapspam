@@ -27,6 +27,8 @@ IUCN_URL_RE = re.compile(r"iucnredlist\.org/species/(\d+)/(\d+)")
 FILENAME_RE = re.compile(r"^(\d+)_(\w+)\.geojson$")
 OUTPUT_FILENAME_RE = re.compile(r"^aoh_T(\d+)A\d+_(\w+)\.")
 
+DEFAULT_SCENARIO_SET = "plantation_scenarios"
+
 
 def compose_scenario_name(base_scenario: str, plantation_scenario: str, separator: str = "__") -> str:
     return f"{base_scenario}{separator}{plantation_scenario}"
@@ -260,6 +262,61 @@ def get_species_files(species_info_dir: Path, taxas: List[str], source: str = "c
             id_no, season = m.groups()
             res.append((taxa, id_no, season, geojson_path))
     return res
+
+
+def resolve_output_root(year_path: Path, scenario_set: str) -> Path:
+    """The default scenario set writes straight into year_path; any other set (e.g.
+    "database_isolation") gets its own subfolder, named after its scenarios.json key.
+    """
+    return year_path if scenario_set == DEFAULT_SCENARIO_SET else year_path / scenario_set
+
+
+def split_for_deltap(
+    species_files: List[Tuple], changed: Set[Tuple[str, str, str]]
+) -> Tuple[List[Tuple], List[Tuple]]:
+    """Splits [(taxa, id_no, season, ...), ...] into (affected, unaffected) for delta-P.
+
+    changed holds the (taxa, id_no, season) keys whose AOH differs from the native run.
+    A migratory species' delta-P is written once, under NONBREEDING, from both seasons'
+    AOHs, so it is affected if either season changed. BREEDING entries never produce a
+    delta-P output of their own and are dropped.
+    """
+    affected, unaffected = [], []
+    for entry in species_files:
+        taxa, id_no, season = entry[:3]
+        if season == "BREEDING":
+            continue
+        is_affected = (taxa, id_no, season) in changed or (
+            season == "NONBREEDING" and (taxa, id_no, "BREEDING") in changed
+        )
+        (affected if is_affected else unaffected).append(entry)
+    return affected, unaffected
+
+
+def is_inherited(src: Path, dst: Path) -> bool:
+    """True if dst was put there by link_or_copy(src, dst) rather than computed."""
+    a, b = src.stat(), dst.stat()
+    if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
+        return True
+    return (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns)
+
+
+def find_inherited_outputs(
+    old_taxa_dir: Path, new_taxa_dir: Path, keys: Set[Tuple[str, str]]
+) -> List[Path]:
+    """Outputs in new_taxa_dir for keys that are still links to (or copies of) the native run.
+
+    These must be unlinked before being recomputed: writing to them in place would
+    overwrite the native file sharing the same inode.
+    """
+    new_index = index_outputs_by_id_season(new_taxa_dir)
+    inherited = []
+    for key in keys:
+        for filename in new_index.get(key, []):
+            src, dst = old_taxa_dir / filename, new_taxa_dir / filename
+            if src.exists() and is_inherited(src, dst):
+                inherited.append(dst)
+    return inherited
 
 
 def link_or_copy(src: Path, dst: Path) -> None:

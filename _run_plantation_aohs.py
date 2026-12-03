@@ -25,8 +25,12 @@ untouched (potential natural vegetation has no plantation pixels by construction
 the combo dir are not recalculated (aoh-calc writes the .json last, on every exit path), and
 existing species richness/endemism maps are not recalculated. Collation always reruns.
 
+--scenario-set picks which scenarios.json block to run. Any set other than the default writes
+its outputs to a subfolder of the year directory named after it (e.g. database_isolation/);
+inputs and the native AOHs it links from always come from the year directory itself.
+
 Usage:
-    python3 _run_plantation_aohs.py [--force] [--dry-run] [--limit N] [--resume]
+    python3 _run_plantation_aohs.py [--scenario-set NAME] [--force] [--dry-run] [--limit N] [--resume]
 """
 import argparse
 import csv
@@ -59,6 +63,8 @@ def main():
                          help="Cap the number of affected/unaffected species per taxa (for staged testing)")
     parser.add_argument("--resume", action="store_true",
                          help="Skip AOHs and predictor maps that already exist from an interrupted run")
+    parser.add_argument("--scenario-set", default=ps.DEFAULT_SCENARIO_SET,
+                         help="scenarios.json key holding the plantation scenarios to run")
     args = parser.parse_args()
 
     with open(BASE / "scenarios.json", "r") as f:
@@ -70,12 +76,14 @@ def main():
     plantation_code = "14.3"
 
     base_scenarios = scenario_info["plantation_baseline_scenarios"] + list(scenario_info["land_scenarios"].keys())
-    plantation_scenarios = scenario_info["plantation_scenarios"]
+    plantation_scenarios = scenario_info[args.scenario_set]
 
     habitats_root = YEAR_PATH / "habitat_maps"
-    aohs_root = YEAR_PATH / "aohs"
-    patched_root = YEAR_PATH / "species_patched"
-    predictors_dir = YEAR_PATH / "predictors"
+    native_aohs_root = YEAR_PATH / "aohs"
+    out_root = ps.resolve_output_root(YEAR_PATH, args.scenario_set)
+    aohs_root = out_root / "aohs"
+    patched_root = out_root / "species_patched"
+    predictors_dir = out_root / "predictors"
 
     all_species_files = ps.get_species_files(SPECIES_INFO_DIR, TAXAS)
     if args.limit:
@@ -142,7 +150,7 @@ def main():
         for base_scenario in base_scenarios:
             combo = ps.compose_scenario_name(base_scenario, plantation_name, separator)
             new_scenario_dir = aohs_root / combo
-            old_scenario_dir = aohs_root / base_scenario
+            old_scenario_dir = native_aohs_root / base_scenario
             if not args.dry_run:
                 for taxa in TAXAS:
                     (new_scenario_dir / taxa).mkdir(parents=True, exist_ok=True)
@@ -184,7 +192,7 @@ def main():
             if args.resume:
                 print(f"[{combo}] resume: {resumed} of {len(affected)} affected species already done")
 
-        batch_csv_path = YEAR_PATH / f"aohbatch_{plantation_name}.csv"
+        batch_csv_path = out_root / f"aohbatch_{plantation_name}.csv"
         print(f"[{plantation_name}] {'would write' if args.dry_run else 'writing'} {batch_csv_path} with {len(batch_rows)} rows")
         if not args.dry_run:
             with open(batch_csv_path, "w", newline="") as f:
@@ -199,7 +207,7 @@ def main():
                 print(f"Calculating AOHs for {plantation_name}...")
                 command = f"""littlejohn \
                             -j {multithread} \
-                            -o {YEAR_PATH / f"aohbatch_{plantation_name}.log"} \
+                            -o {out_root / f"aohbatch_{plantation_name}.log"} \
                             -c {batch_csv_path} {venv_path}/bin/aoh-calc \
                             -- --force-habitat \
                             --pixel-area

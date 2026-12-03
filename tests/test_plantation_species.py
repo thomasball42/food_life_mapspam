@@ -291,3 +291,73 @@ def test_write_patched_geojson_preserves_geometry(tmp_path):
     assert patched["features"][0]["properties"]["full_habitat_code"] == "1.6|14.3"
     assert patched["features"][0]["properties"]["id_no"] == "111"
     assert patched["features"][0]["geometry"] == original["features"][0]["geometry"]
+
+
+# --- resolve_output_root ---
+
+def test_resolve_output_root(tmp_path):
+    assert ps.resolve_output_root(tmp_path, "plantation_scenarios") == tmp_path
+    assert ps.resolve_output_root(tmp_path, "database_isolation") == tmp_path / "database_isolation"
+
+
+# --- split_for_deltap ---
+
+MIGRANT = [("AVES", "1", "BREEDING"), ("AVES", "1", "NONBREEDING")]
+
+
+@pytest.mark.parametrize("changed,expect_affected", [
+    (set(), False),
+    ({("AVES", "1", "BREEDING")}, True),      # the NONBREEDING output also depends on this season
+    ({("AVES", "1", "NONBREEDING")}, True),
+    ({("AVES", "1", "BREEDING"), ("AVES", "1", "NONBREEDING")}, True),
+    ({("AVES", "2", "BREEDING")}, False),     # a different species
+    ({("AMPHIBIA", "1", "BREEDING")}, False), # same id, different taxa
+])
+def test_split_for_deltap_migrant(changed, expect_affected):
+    affected, unaffected = ps.split_for_deltap(MIGRANT, changed)
+    expected = [("AVES", "1", "NONBREEDING")]
+    assert (affected, unaffected) == ((expected, []) if expect_affected else ([], expected))
+
+
+def test_split_for_deltap_resident_and_lone_breeding():
+    entries = [("AVES", "1", "RESIDENT", "p1"), ("AVES", "2", "RESIDENT", "p2"), ("AVES", "3", "BREEDING", "p3")]
+    changed = {("AVES", "1", "RESIDENT"), ("AVES", "3", "BREEDING")}
+    affected, unaffected = ps.split_for_deltap(entries, changed)
+    assert affected == [("AVES", "1", "RESIDENT", "p1")]
+    assert unaffected == [("AVES", "2", "RESIDENT", "p2")]
+
+
+# --- find_inherited_outputs ---
+
+def test_find_inherited_outputs_only_flags_links_for_requested_keys(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir(); new.mkdir()
+    linked, recomputed, not_asked = (f"aoh_T{i}A9_NONBREEDING.tif" for i in (1, 2, 3))
+    for name in (linked, recomputed, not_asked):
+        (old / name).write_text(f"native {name}")
+    ps.link_or_copy(old / linked, new / linked)
+    ps.link_or_copy(old / not_asked, new / not_asked)
+    (new / recomputed).write_text("recomputed")
+
+    keys = {("1", "NONBREEDING"), ("2", "NONBREEDING"), ("4", "NONBREEDING")}
+    assert ps.find_inherited_outputs(old, new, keys) == [new / linked]
+
+
+def test_unlinking_inherited_output_leaves_native_intact(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir(); new.mkdir()
+    name = "aoh_T1A9_NONBREEDING.tif"
+    (old / name).write_text("native")
+    ps.link_or_copy(old / name, new / name)
+    for path in ps.find_inherited_outputs(old, new, {("1", "NONBREEDING")}):
+        path.unlink()
+    (new / name).write_text("recomputed")
+    assert (old / name).read_text() == "native"
+
+
+def test_is_inherited_detects_plain_copy(tmp_path):
+    import shutil
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.write_text("x")
+    shutil.copy2(src, dst)
+    assert ps.is_inherited(src, dst)
