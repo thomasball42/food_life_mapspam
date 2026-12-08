@@ -29,6 +29,12 @@ OUTPUT_FILENAME_RE = re.compile(r"^aoh_T(\d+)A\d+_(\w+)\.")
 
 DEFAULT_SCENARIO_SET = "plantation_scenarios"
 
+# Land-cover value that IUCN habitat code 14.3 (plantation) maps to in crosswalk.csv, and
+# the value the *_PL land scenarios convert pixels to. Its fractional habitat layer
+# (lcc_1403.tif) is the one scaled by the plantation weight.
+PLANTATION_LCC_VALUE = 1403
+DEFAULT_PLANTATION_WEIGHT = 1.0
+
 
 def compose_scenario_name(base_scenario: str, plantation_scenario: str, separator: str = "__") -> str:
     return f"{base_scenario}{separator}{plantation_scenario}"
@@ -199,6 +205,28 @@ def species_needs_patch(
     return native != wants
 
 
+def species_needs_recompute(
+    id_no: str,
+    season: Optional[str],
+    codes: Set[str],
+    mode: str,
+    subset: Optional[Dict[str, Optional[Set[str]]]],
+    native_codes: Set[str],
+    weighted: bool,
+) -> bool:
+    """Whether a species-season's AOH differs from the run its outputs would be linked from.
+
+    Unweighted runs link from the native run, so only species whose plantation credit
+    differs from their native codes change (species_needs_patch). Weighted runs link from
+    the unweighted (weight 1.0) run of the same plantation scenario, so every species that
+    gets plantation credit changes - its plantation habitat is now scaled - and every
+    species without credit is unchanged at any weight.
+    """
+    if weighted:
+        return determine_plantation_credit(id_no, season, codes, mode, subset, native_codes)
+    return species_needs_patch(id_no, season, codes, mode, subset, native_codes)
+
+
 def load_artificial_sibling_codes(
     crosswalk_path: Path, plantation_code: str, artificial_parent_code: str
 ) -> Set[str]:
@@ -264,11 +292,90 @@ def get_species_files(species_info_dir: Path, taxas: List[str], source: str = "c
     return res
 
 
-def resolve_output_root(year_path: Path, scenario_set: str) -> Path:
+def format_weight(weight: float) -> str:
+    """0.9 -> "0.9", 1.0 -> "1.0", 0.75 -> "0.75" (always at least one decimal place)."""
+    s = f"{float(weight):g}"
+    return s if "." in s else f"{s}.0"
+
+
+def is_weighted(weight: float) -> bool:
+    return float(weight) != DEFAULT_PLANTATION_WEIGHT
+
+
+def load_plantation_weight(scenario_info: dict, cli_value: Optional[float] = None) -> float:
+    """The plantation weight for this run: a CLI value wins over scenarios.json's
+    "plantation_weight", which defaults to 1.0 (unweighted) when absent.
+    """
+    weight = cli_value if cli_value is not None else scenario_info.get("plantation_weight", DEFAULT_PLANTATION_WEIGHT)
+    weight = float(weight)
+    if not 0.0 < weight <= 1.0:
+        raise ValueError(f"plantation_weight must be in (0, 1], got {weight}")
+    return weight
+
+
+def resolve_output_root(year_path: Path, scenario_set: str, plantation_weight: float = DEFAULT_PLANTATION_WEIGHT) -> Path:
     """The default scenario set writes straight into year_path; any other set (e.g.
     "database_isolation") gets its own subfolder, named after its scenarios.json key.
+    A plantation weight other than 1.0 nests a further plantation_weight/w<weight>/ folder
+    under that, so weighted runs never touch the unweighted outputs.
     """
-    return year_path if scenario_set == DEFAULT_SCENARIO_SET else year_path / scenario_set
+    root = year_path if scenario_set == DEFAULT_SCENARIO_SET else year_path / scenario_set
+    if is_weighted(plantation_weight):
+        root = root / "plantation_weight" / f"w{format_weight(plantation_weight)}"
+    return root
+
+
+def weighted_habitat_root(year_path: Path, plantation_weight: float) -> Path:
+    """Fractional habitat maps to run aoh-calc against: the standard ones for weight 1.0,
+    otherwise copies with the plantation layer scaled (see make_weighted_habitat_maps).
+    Independent of scenario set, so shared by all sets run at the same weight.
+    """
+    if not is_weighted(plantation_weight):
+        return year_path / "habitat_maps"
+    return year_path / "plantation_weight" / f"w{format_weight(plantation_weight)}" / "habitat_maps"
+
+
+def make_weighted_habitat_maps(
+    src_dir: Path, dst_dir: Path, weight: float, plantation_value: int = PLANTATION_LCC_VALUE
+) -> bool:
+    """Populates dst_dir with src_dir's lcc_*.tif fractional habitat layers, the plantation
+    layer multiplied by weight and every other layer hardlinked (or copied) unchanged.
+
+    The plantation layer is written to a temp file and renamed into place last, so its
+    presence marks the directory complete. Returns False (doing nothing) if it already
+    exists, True if it was built.
+    """
+    import numpy as np
+    import rasterio
+
+    plantation_name = f"lcc_{plantation_value}.tif"
+    src_plantation = src_dir / plantation_name
+    dst_plantation = dst_dir / plantation_name
+    if not src_plantation.exists():
+        raise FileNotFoundError(f"No plantation layer {src_plantation} to weight")
+    if dst_plantation.exists():
+        return False
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for src in sorted(src_dir.glob("lcc_*.tif")):
+        if src.name == plantation_name:
+            continue
+        dst = dst_dir / src.name
+        if not dst.exists():
+            link_or_copy(src, dst)
+
+    tmp = dst_dir / f".{plantation_name}.tmp"
+    with rasterio.open(src_plantation) as src:
+        profile = src.profile
+        nodata = src.nodata
+        data = src.read()
+    scaled = (data * np.float32(weight)).astype(data.dtype)
+    if nodata is not None:
+        scaled[data == nodata] = nodata
+    with rasterio.open(tmp, "w", **profile) as dst:
+        dst.write(scaled)
+    os.replace(tmp, dst_plantation)
+    return True
 
 
 def split_for_deltap(
@@ -317,6 +424,21 @@ def find_inherited_outputs(
             if src.exists() and is_inherited(src, dst):
                 inherited.append(dst)
     return inherited
+
+
+def missing_outputs(
+    ref_taxa_dir: Path, new_taxa_dir: Path, keys: Set[Tuple[str, str]], suffix: str
+) -> Set[Tuple[str, str]]:
+    """Keys (id_no, season) with a *suffix output in ref_taxa_dir but none in new_taxa_dir.
+
+    A weighted run's output dirs hold one output per species exactly where the unweighted
+    run's do (scaling plantation habitat by a positive weight never turns a non-zero AOH into
+    zero or vice versa), so anything missing means a job failed or was killed.
+    """
+    def with_suffix(taxa_dir):
+        return {k for k, names in index_outputs_by_id_season(taxa_dir).items()
+                if any(n.endswith(suffix) for n in names)}
+    return (with_suffix(ref_taxa_dir) & keys) - with_suffix(new_taxa_dir)
 
 
 def link_or_copy(src: Path, dst: Path) -> None:

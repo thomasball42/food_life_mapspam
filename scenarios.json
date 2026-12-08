@@ -2,6 +2,7 @@
     "separator" : "__",
     "plantation_native_codes" : ["14", "14.3"],
     "artificial_parent_code" : "14",
+    "plantation_weight" : 1.0,
 
     "land_scenarios" : {
         "permissive_NR" :

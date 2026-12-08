@@ -22,9 +22,15 @@ baseline and unsplit "pnv" as the fixed historic baseline for every combo.
 restricts the run to the named scenarios. --resume keeps affected outputs that have already been
 recomputed (any still linked to the native run are always unlinked and recomputed).
 
+--plantation-weight W works as in _run_plantation_aohs.py, which must already have been run at
+the same weight: outputs go to <set output root>/plantation_weight/w<W>/, species with plantation
+credit are recomputed against the weighted AOHs, and every other species' delta-P is linked from
+the unweighted (1.0) run of the same set. The historic baseline stays the native "pnv" AOHs, which
+contain no plantation.
+
 Usage:
-    python3 _run_plantation_deltap.py [--scenario-set NAME] [--only NAME ...] [--force] [--dry-run]
-                                      [--limit N] [--resume]
+    python3 _run_plantation_deltap.py [--scenario-set NAME] [--plantation-weight W] [--only NAME ...]
+                                      [--force] [--dry-run] [--limit N] [--resume]
 """
 import argparse
 import json
@@ -66,6 +72,8 @@ def main():
                          help="Only run these plantation scenarios from the scenario set")
     parser.add_argument("--resume", action="store_true",
                          help="Skip affected species whose delta-P has already been recomputed")
+    parser.add_argument("--plantation-weight", type=float, default=None,
+                         help="Scale plantation habitat by this weight in (0, 1] (default: scenarios.json plantation_weight)")
     args = parser.parse_args()
 
     with open(BASE / "scenarios.json", "r") as f:
@@ -81,9 +89,15 @@ def main():
             parser.error(f"--only: not in {args.scenario_set}: {sorted(unknown)}")
         plantation_scenarios = {k: v for k, v in plantation_scenarios.items() if k in args.only}
 
+    weight = ps.load_plantation_weight(scenario_info, args.plantation_weight)
+    weighted = ps.is_weighted(weight)
+    print(f"Plantation weight: {ps.format_weight(weight)}")
+
     native_aohs_root = YEAR_PATH / "aohs"
     native_deltap_root = YEAR_PATH / "deltap"
-    out_root = ps.resolve_output_root(YEAR_PATH, args.scenario_set)
+    out_root = ps.resolve_output_root(YEAR_PATH, args.scenario_set, weight)
+    # Weighted runs link unchanged species from the unweighted run of the same set.
+    ref_root = ps.resolve_output_root(YEAR_PATH, args.scenario_set)
     aohs_root = out_root / "aohs"
     deltap_root = out_root / "deltap"
 
@@ -104,6 +118,25 @@ def main():
             print(f"[{plantation_name}] all delta-P combo outputs already exist - skipping (use --force to rerun)")
             continue
 
+        if weighted:
+            missing_refs = [
+                str(ref_root / "deltap" / c / CURVE / "totals.csv") for c in combo_names
+                if not (ref_root / "deltap" / c / CURVE / "totals.csv").exists()
+            ]
+            missing_aohs = [
+                str(aohs_root / f"{c}.csv")
+                for c in [ps.compose_scenario_name("current", plantation_name, separator), *combo_names]
+                if not (aohs_root / f"{c}.csv").exists()
+            ]
+            if missing_refs or missing_aohs:
+                message = (
+                    f"[{plantation_name}] weighted run prerequisites missing - unweighted delta-P: {missing_refs}, "
+                    f"weighted AOHs (run _run_plantation_aohs.py at this weight first): {missing_aohs}"
+                )
+                if not args.dry_run:
+                    raise SystemExit(message)
+                print(f"WARNING (dry run continues): {message}")
+
         mode = plantation_cfg["mode"]
         subset = None
         if "species_csv" in plantation_cfg:
@@ -122,7 +155,7 @@ def main():
         changed = set()
         for taxa, id_no, season, geojson_path in all_species_files:
             codes = ps.habitat_codes_from_full_code(ps.extract_full_habitat_code(geojson_path))
-            if ps.species_needs_patch(id_no, season, codes, mode, subset, native_codes):
+            if ps.species_needs_recompute(id_no, season, codes, mode, subset, native_codes, weighted):
                 changed.add((taxa, id_no, season))
         affected, unaffected = ps.split_for_deltap(all_species_files, changed)
         print(f"[{plantation_name}] affected: {len(affected)}, unaffected: {len(unaffected)}")
@@ -143,7 +176,9 @@ def main():
             combo = ps.compose_scenario_name(land_scenario, plantation_name, separator)
             scenario_aoh_dir = aohs_root / combo
 
-            old_deltap_dir = native_deltap_root / land_scenario / CURVE
+            # Link source for unaffected species, and the reference find_inherited_outputs
+            # checks against so a recompute never writes through a link into it.
+            old_deltap_dir = (ref_root / "deltap" / combo / CURVE) if weighted else (native_deltap_root / land_scenario / CURVE)
             new_deltap_dir = deltap_root / combo / CURVE
             if not args.dry_run:
                 for taxa in TAXAS:
@@ -220,10 +255,52 @@ def main():
         else:
             print(f"[{plantation_name}] no delta-P left to calculate")
 
+        if weighted:
+            # Fail before summing if any delta-P job died (e.g. killed at the memory cap).
+            keys_by_taxa = {}
+            for taxa, id_no, season, _ in affected + unaffected:
+                keys_by_taxa.setdefault(taxa, set()).add((id_no, season))
+            gaps = []
+            for land_scenario in land_scenarios:
+                combo = ps.compose_scenario_name(land_scenario, plantation_name, separator)
+                for taxa in TAXAS:
+                    missing = ps.missing_outputs(
+                        ref_root / "deltap" / combo / CURVE / taxa, deltap_root / combo / CURVE / taxa,
+                        keys_by_taxa.get(taxa, set()), ".tif")
+                    if missing:
+                        gaps.append(f"{combo}/{taxa}: {len(missing)} missing (e.g. {sorted(missing)[:3]})")
+            if gaps:
+                raise SystemExit(
+                    f"[{plantation_name}] delta-P outputs incomplete vs the unweighted run - rerun with --resume --force:\n  "
+                    + "\n  ".join(gaps))
+            print(f"[{plantation_name}] delta-P outputs complete: every species in the unweighted run has its output")
+
         for land_scenario in land_scenarios:
             combo = ps.compose_scenario_name(land_scenario, plantation_name, separator)
             sum_dir = out_root / "deltap_sum" / combo / CURVE
             sum_dir.mkdir(parents=True, exist_ok=True)
+            (out_root / "deltap_final").mkdir(parents=True, exist_ok=True)
+
+            final_name = f"scaled_{combo}_{CURVE}.tif"
+            derived = [
+                (ref_root / "deltap_sum" / combo / CURVE / f"{taxa}.tif", sum_dir / f"{taxa}.tif") for taxa in TAXAS
+            ] + [
+                (ref_root / "deltap" / combo / CURVE / "totals.csv", deltap_root / combo / CURVE / "totals.csv"),
+                (ref_root / "deltap_final" / final_name, out_root / "deltap_final" / final_name),
+            ]
+            if weighted and not affected:
+                # Every species' delta-P is a link to the unweighted run, so the sums,
+                # totals and scaled map are identical too - link them rather than recompute.
+                for src, dst in derived:
+                    if not dst.exists():
+                        ps.link_or_copy(src, dst)
+                print(f"[{combo}] no species affected by the weight - linked sums, totals and scaled map from {ref_root}")
+                continue
+            if weighted:
+                # Never write through a link into the unweighted run's files.
+                for src, dst in derived:
+                    if dst.exists() and src.exists() and ps.is_inherited(src, dst):
+                        dst.unlink()
 
             for taxa in TAXAS:
                 print(f"Collating delta P results for {taxa} ({combo})...")
@@ -240,12 +317,11 @@ def main():
             )
 
             print(f"Calculating scaled total delta P map ({combo})...")
-            (out_root / "deltap_final").mkdir(parents=True, exist_ok=True)
             LIFE.deltap.delta_p_scaled.delta_p_scaled_area(
                 input_path=Path(str(sum_dir.resolve())),
                 diff_area_map_path=YEAR_PATH / f"{land_scenario}_diff_area.tif",
                 totals_path=deltap_root / combo / CURVE / "totals.csv",
-                output_path=out_root / "deltap_final" / f"scaled_{combo}_{CURVE}.tif",
+                output_path=out_root / "deltap_final" / final_name,
             )
 
 

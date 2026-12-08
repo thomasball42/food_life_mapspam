@@ -182,6 +182,22 @@ def test_species_needs_patch(mode, codes, subset, expected):
     assert ps.species_needs_patch("111", "RESIDENT", codes, mode, subset, NATIVE) == expected
 
 
+# --- species_needs_recompute ---
+
+@pytest.mark.parametrize("mode,codes,subset,unweighted,weighted", [
+    ("none", {"14.3"}, None, True, False),              # revoked: changed vs native, unchanged vs weight-1.0 run
+    ("none", set(), None, False, False),
+    ("subset", set(), {"111": None}, True, True),       # granted: plantation habitat now scaled
+    ("subset", {"14.3"}, {"222": None}, True, False),   # revoked: no plantation at any weight
+    ("union", {"14.3"}, {"222": None}, False, True),    # native credit kept, but its plantation is scaled
+    ("union", set(), {"111": None}, True, True),
+    ("union", {"1.6"}, {"222": None}, False, False),    # never uses plantation
+])
+def test_species_needs_recompute(mode, codes, subset, unweighted, weighted):
+    assert ps.species_needs_recompute("111", "RESIDENT", codes, mode, subset, NATIVE, False) == unweighted
+    assert ps.species_needs_recompute("111", "RESIDENT", codes, mode, subset, NATIVE, True) == weighted
+
+
 # --- patch_full_habitat_code ---
 
 SIBLINGS = {"14.1", "14.2", "14.4", "14.5", "14.6"}
@@ -300,6 +316,80 @@ def test_resolve_output_root(tmp_path):
     assert ps.resolve_output_root(tmp_path, "database_isolation") == tmp_path / "database_isolation"
 
 
+def test_resolve_output_root_weighted(tmp_path):
+    assert ps.resolve_output_root(tmp_path, "plantation_scenarios", 1.0) == tmp_path
+    assert ps.resolve_output_root(tmp_path, "plantation_scenarios", 0.9) == tmp_path / "plantation_weight" / "w0.9"
+    assert (ps.resolve_output_root(tmp_path, "database_isolation", 0.6)
+            == tmp_path / "database_isolation" / "plantation_weight" / "w0.6")
+
+
+def test_weighted_habitat_root(tmp_path):
+    assert ps.weighted_habitat_root(tmp_path, 1.0) == tmp_path / "habitat_maps"
+    assert ps.weighted_habitat_root(tmp_path, 0.8) == tmp_path / "plantation_weight" / "w0.8" / "habitat_maps"
+
+
+# --- plantation weight ---
+
+@pytest.mark.parametrize("weight,expected", [(1.0, "1.0"), (1, "1.0"), (0.9, "0.9"), (0.6, "0.6"), (0.75, "0.75")])
+def test_format_weight(weight, expected):
+    assert ps.format_weight(weight) == expected
+
+
+def test_load_plantation_weight_precedence():
+    assert ps.load_plantation_weight({}) == 1.0
+    assert ps.load_plantation_weight({"plantation_weight": 0.8}) == 0.8
+    assert ps.load_plantation_weight({"plantation_weight": 0.8}, 0.6) == 0.6
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.1, 1.1])
+def test_load_plantation_weight_rejects_out_of_range(bad):
+    with pytest.raises(ValueError):
+        ps.load_plantation_weight({}, bad)
+
+
+def _write_raster(path, data):
+    import rasterio
+    from rasterio.transform import from_origin
+    with rasterio.open(
+        path, "w", driver="GTiff", dtype="float32", width=data.shape[1], height=data.shape[0],
+        count=1, crs="EPSG:4326", transform=from_origin(-180, 90, 1, 1), compress="lzw",
+    ) as dst:
+        dst.write(data, 1)
+
+
+def test_make_weighted_habitat_maps(tmp_path):
+    import numpy as np
+    import rasterio
+
+    src_dir, dst_dir = tmp_path / "src", tmp_path / "dst"
+    src_dir.mkdir()
+    plantation = np.array([[0.0, 0.5], [1.0, 0.25]], dtype="float32")
+    other = np.array([[1.0, 0.5], [0.0, 0.75]], dtype="float32")
+    _write_raster(src_dir / "lcc_1403.tif", plantation)
+    _write_raster(src_dir / "lcc_100.tif", other)
+
+    assert ps.make_weighted_habitat_maps(src_dir, dst_dir, 0.6) is True
+
+    with rasterio.open(src_dir / "lcc_1403.tif") as src, rasterio.open(dst_dir / "lcc_1403.tif") as dst:
+        np.testing.assert_allclose(dst.read(1), plantation * np.float32(0.6))
+        assert dst.dtypes == src.dtypes
+        assert dst.transform == src.transform
+        assert dst.crs == src.crs
+        assert dst.compression == src.compression
+    a, b = (src_dir / "lcc_100.tif").stat(), (dst_dir / "lcc_100.tif").stat()
+    assert (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    assert not list(dst_dir.glob(".*tmp"))
+
+    # Already built: left alone.
+    assert ps.make_weighted_habitat_maps(src_dir, dst_dir, 0.6) is False
+
+
+def test_make_weighted_habitat_maps_missing_plantation_layer(tmp_path):
+    (tmp_path / "src").mkdir()
+    with pytest.raises(FileNotFoundError):
+        ps.make_weighted_habitat_maps(tmp_path / "src", tmp_path / "dst", 0.9)
+
+
 # --- split_for_deltap ---
 
 MIGRANT = [("AVES", "1", "BREEDING"), ("AVES", "1", "NONBREEDING")]
@@ -353,6 +443,24 @@ def test_unlinking_inherited_output_leaves_native_intact(tmp_path):
         path.unlink()
     (new / name).write_text("recomputed")
     assert (old / name).read_text() == "native"
+
+
+def test_missing_outputs(tmp_path):
+    ref, new = tmp_path / "ref", tmp_path / "new"
+    ref.mkdir()
+    new.mkdir()
+    for name in ["aoh_T1A9_RESIDENT.tif", "aoh_T1A9_RESIDENT.json",
+                 "aoh_T2A9_RESIDENT.json",                          # zero-AOH species: no tif
+                 "aoh_T3A9_RESIDENT.tif", "aoh_T3A9_RESIDENT.json",
+                 "aoh_T4A9_RESIDENT.tif"]:
+        (ref / name).write_text("x")
+    for name in ["aoh_T1A9_RESIDENT.tif", "aoh_T1A9_RESIDENT.json",
+                 "aoh_T2A9_RESIDENT.json",
+                 "aoh_T3A9_RESIDENT.tif"]:                          # json missing: job died
+        (new / name).write_text("x")
+    keys = {("1", "RESIDENT"), ("2", "RESIDENT"), ("3", "RESIDENT")}  # 4 excluded (e.g. --limit)
+    assert ps.missing_outputs(ref, new, keys, ".json") == {("3", "RESIDENT")}
+    assert ps.missing_outputs(ref, new, keys, ".tif") == set()
 
 
 def test_is_inherited_detects_plain_copy(tmp_path):
